@@ -22,6 +22,7 @@ print("Answer given in a comment.\n")
 print("\t Connection Question 2\n")
 
 import os
+import datetime
 from dotenv import load_dotenv
 from supabase import create_client, Client
 
@@ -79,12 +80,12 @@ def insert_test_record(supabase: Client):
     and plausible weather values.
     """
     record = {
-        "date":              "2026-12-01",
+        "date":              datetime.date.today().isoformat(),
         "temperature_2m_max": 12.3,
         "temperature_2m_min": 4.1,
         "precipitation_sum":  0.0,
         "wind_speed_10m_max": 18.5,
-}
+   }
 
     response = supabase.table("weather_raw").insert(record).execute()
     print("Record inserted successfully:", response.data)
@@ -100,7 +101,7 @@ def insert_test_record(supabase: Client):
 #  - which tells Supabase to update the existing record if a conflict occurs on the "date" column.
 
 print("We run insert_test_record twice and checked that error occurs:")
-print("{'message': 'duplicate key value violates unique constraint \"weather_raw_pkey\"', 'code': '23505', 'hint': None, 'details': 'Key (date)=(2026-12-01) already exists.'}\n")
+print("{'message': 'duplicate key value violates unique constraint \"weather_raw_pkey\"', 'code': '23505', 'hint': None, 'details': 'Key (date)=(2026-12-02) already exists.'}\n")
 
 """ CRUD Question 2 """
 print("\t CRUD Question 2\n")
@@ -172,14 +173,14 @@ def safe_upsert(supabase: Client, records: Dict[str, Any]):
 
 test_records = [
     {
-        "date": "2026-12-02",
+        "date": "2026-11-29",
         "temperature_2m_max": 14.3,
         "temperature_2m_min": 1.1,
         "precipitation_sum": 0.0,
         "wind_speed_10m_max": 18.5,
     },
     {
-        "date": "2026-12-03",
+        "date": "2026-11-30",
         "temperature_2m_max": 13.0,
         "temperature_2m_min": 5.0,
         "precipitation_sum": 0.1,
