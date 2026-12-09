@@ -17,12 +17,10 @@ import pandas as pd
 from typing import Any, Dict, List
 from urllib import response
 from pathlib import Path
-
-import requests
+from prefect import flow, task
 from supabase import Client, create_client
 from weather_model import WeatherClassifier
 import joblib
-
 from dotenv import load_dotenv
 from openai import OpenAI
 
@@ -56,6 +54,7 @@ def get_client() -> Client:
 # --- Step 1: Incremental Read ---
 # -----------------------------------------------------------------------
 
+@task
 def incremental_read(supabase: Client) -> List[Dict[str, Any]]:
     """ Determines unprocessed records from weather_raw 
         Prints a summary: 
@@ -64,17 +63,22 @@ def incremental_read(supabase: Client) -> List[Dict[str, Any]]:
             how many will be processed this run. 
         Returns a list of unprocessed records."""
 
+    # Fetch all records from weather_raw
     raw_response = supabase.table("weather_raw").select("*").execute()
     raw_rows = raw_response.data or []
 
+    # Fetch all records from weather_enriched
     enriched_response = supabase.table("weather_enriched").select("*").execute()
-    enriched_rows = enriched_response.data or []
 
-    unprocessed_rows = [row for row in raw_rows if row not in enriched_rows]
+    # Get the set of dates that have already been enriched
+    enriched_dates = {row["date"] for row in enriched_response.data or []}
+
+    # Determine which raw records have not yet been enriched
+    unprocessed_rows = [row for row in raw_rows if row['date'] not in enriched_dates]
 
     print("Step 1: Incremental Read Summary ---")
     print(f"\tFetched {len(raw_rows)} rows from weather_raw")
-    print(f"\tFound {len(enriched_rows)} already enriched rows")
+    print(f"\tFound {len(enriched_dates)} already enriched rows")
     print(f"\tWill process {len(unprocessed_rows)} unprocessed rows")
 
  #   if raw_response.status_code != 200:
@@ -89,9 +93,9 @@ def incremental_read(supabase: Client) -> List[Dict[str, Any]]:
 # --- Step 2: ML Transform ---
 # -----------------------------------------------------------------------
 
+@task
 def ml_transform(unprocessed_records: list[dict]) -> list[dict]:
-    """
-        Builds a list of enrichment records 
+    """ Builds a list of enrichment records 
             with date, good_for_running (from each Prediction's label), and confidence (from its probability).
 
         Prints a summary of the predictions: 
@@ -129,7 +133,7 @@ def ml_transform(unprocessed_records: list[dict]) -> list[dict]:
         })
 
     print("\nSample enrichment records:")
-    for r in enrichment_records[100:103]:
+    for r in enrichment_records[0:3]:
         print(r)
 
     # 4. ML Transform Summary
@@ -174,6 +178,7 @@ def validate_summary(text):
         return None
     return text
 
+@task
 def llm_transform(unprocessed_records: list[dict], enrichment_records: list[dict]) -> list[dict]:
     """
         For each enrichment record, calls the LLM to generate a short recommendation message.
@@ -214,15 +219,16 @@ def llm_transform(unprocessed_records: list[dict], enrichment_records: list[dict
 
         record["llm_summary"] = llm_summary
 
-    if (i + 1) % 50 == 0:
-        print(f"  Enriched {i + 1} / {len(enrichment_records)} records...")
+        if (i + 1) % 50 == 0:
+            print(f"  Enriched {i + 1} / {len(enrichment_records)} records...")
    
-
+    return enrichment_records
 
 # -----------------------------------------------------------------------
 # --- Step 4: Load ---
 # -----------------------------------------------------------------------
 
+@task
 def safe_upsert(supabase: Client, records: List[Dict[str, Any]], table_name: str):
     """Upserts a list of records into the specified table using 'date' as the conflict key,
     and prints the number of rows affected.
@@ -282,54 +288,70 @@ def verify_pipeline(supabase: Client):
         .execute()
     )
     print(f"Good-for-running days in weather_enriched: {good_count.count}")
+
 # -----------------------------------------------------------------------
 # --- Step 6: Verify with SQL ---
 # -----------------------------------------------------------------------
 
+# in the file verify_10.sql
 
 # -----------------------------------------------------------------------
 # --- Step 7: Orchestrate with Prefect ---
 # -----------------------------------------------------------------------
 
-
+@flow(log_prints=True)
+def transform_weather_flow():
+    """Runs the 4 pipeline stages in order using Prefect."""
+    supabase = get_client()
+    
+    # 1. Read
+    print("\n--- Step 1: Incremental Read ---")
+    unprocessed = incremental_read(supabase)
+    
+    # 2. Classify (ML)
+    print("\n--- Step 2: ML Transform ---")
+    classified = ml_transform(unprocessed)
+    
+    # 3. Enrich (LLM)
+    print("\n--- Step 3: LLM Transform ---")
+    enriched = llm_transform(unprocessed, classified)
+    
+    # 4. Load
+    print("\n--- Step 4: Load ---")
+    safe_upsert(supabase, enriched, "weather_enriched")
+                
 # -----------------------------------------------------------------------
 # --- Step 8: Reflect ---
 # -----------------------------------------------------------------------
+
+"""
+Reflection:
+1. Model transfer: If the classifier is evaluated on a city with a very different climate 
+   (e.g., tropical vs. continental), predictions may lose accuracy due to covariate shift and feature distributions.
+2. LLM role: The LLM is purely additive and explains the conditions; it does not overwrite the ML label 
+   or probability stored in the database.
+3. Scaling to 50k rows: The main bottlenecks are OpenAI API rate limits and network latency. Batching 
+   requests asynchronously (e.g., via asyncio or OpenAI Batch API) and managing API costs would be essential.
+"""
 
 
 # ========================================================================
 
 if __name__ == "__main__":
 
-    # Call the function to load the client
-    supabase = get_client()
-    print("\nSupabase client successfully created.\n")
+    # Prefect
+    transform_weather_flow()
 
-
-
-    print("\n--- Step 1: Incremental Read ---")
-
-    unprocessed_rows = incremental_read(supabase)
-
-    print("\n--- Step 2: ML Transform ---")
-    enrichment_records_ML = ml_transform(unprocessed_rows)
-
-
-    print("\n--- Step 3: LLM Transform ---")
-    enrichment_records_LLM = llm_transform(unprocessed_rows, enrichment_records_ML)
-
-    print("\n--- Step 4: Load ---")
-    safe_upsert(supabase, enrichment_records_LLM, table_name="weather_enriched")
-    
+   
     print("\n--- Step 5: Verify ---")
+    supabase = get_client()
     verify_pipeline(supabase)
 
     # Add a comment: look at a few of the LLM summaries. 
     # Do they accurately reflect the weather features and the model's prediction? 
+    # - Mostly, yes. Unfortyunately, some summaries were not generated and instead returned "Recommendation unavailable."
     # Pick one you think is particularly good and one that seems off — what might have caused the weaker one?
-
-
-    print("\n--- Step 6: Verify with SQL ---")
-
-
-    print("\n--- Step 7: Orchestrate with Prefect ---")
+    # - I love the one where confedence is 50/50:
+    """ With mild temperatures and minimal wind, today is suitable for a pleasant run despite the low prediction confidence."""
+    # - Not very good for me (long and not very specific):
+    """"With mild temperatures and light precipitation, today is best avoided for running due to the prediction of not ideal conditions."""
