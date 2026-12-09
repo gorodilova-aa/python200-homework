@@ -1,4 +1,4 @@
-# video link
+# video link https://youtu.be/4EGCq9I8vpM
 
 # =======================================================================
 # Project — The Double-Transform Pipeline
@@ -9,8 +9,6 @@ A script that   reads from weather_raw,
                 and writes the results to weather_enriched.
 """
 
-
-
 import json
 import os
 import pandas as pd
@@ -18,6 +16,7 @@ from typing import Any, Dict, List
 from urllib import response
 from pathlib import Path
 from prefect import flow, task
+from prefect.cache_policies import NO_CACHE
 from supabase import Client, create_client
 from weather_model import WeatherClassifier
 import joblib
@@ -54,7 +53,7 @@ def get_client() -> Client:
 # --- Step 1: Incremental Read ---
 # -----------------------------------------------------------------------
 
-@task
+@task(cache_policy=NO_CACHE)
 def incremental_read(supabase: Client) -> List[Dict[str, Any]]:
     """ Determines unprocessed records from weather_raw 
         Prints a summary: 
@@ -106,30 +105,18 @@ def ml_transform(unprocessed_records: list[dict]) -> list[dict]:
         print("No new records to process.")
         return []
 
-    # 1. Load the pre-trained weather classifier model
-    with open("models/weather_classifier_metadata.json") as f:
-        metadata = json.load(f)
-
-    FEATURES = metadata["features"]
-    # ['temperature_2m_max', 'temperature_2m_min', 'precipitation_sum', 'wind_speed_10m_max']
-
-    df = pd.DataFrame(unprocessed_records)
-    X = df[FEATURES]  # select only the feature columns, in the right order
-
-    clf = joblib.load("models/weather_classifier.pkl")
-
-     # 2. Get predictions for the unprocessed records
-    predictions  = clf.predict(X)          # array of 0s and 1s
-    probabilities = clf.predict_proba(X)[:, 1]  # probability of class 1 (good for running)
+    # Load the pre-trained WeatherClassifier model
+    classifier = WeatherClassifier("models/weather_classifier.pkl")
+    predictions = classifier.predict(unprocessed_records)
 
       
-    # 3. For each prediction, create an enrichment record with the date, label, and confidence
+    # For each prediction, create an enrichment record with the date, label, and confidence
     enrichment_records = []
-    for i, row in enumerate(unprocessed_records):
+    for row, pred in zip(unprocessed_records, predictions):
         enrichment_records.append({
             "date":             row["date"],
-            "good_for_running": bool(predictions[i]),
-            "confidence":       round(float(probabilities[i]), 4),
+            "good_for_running": pred.label == "good",
+            "confidence":       round(float(pred.probability), 4),
         })
 
     print("\nSample enrichment records:")
@@ -137,11 +124,12 @@ def ml_transform(unprocessed_records: list[dict]) -> list[dict]:
         print(r)
 
     # 4. ML Transform Summary
-    
+    good_count = sum(1 for r in enrichment_records if r["good_for_running"])
+    confidences = [r["confidence"] for r in enrichment_records]
     print("\nML Transform Summary ---")
     print(f"\tTotal evaluated records: {len(enrichment_records)}")
-    print(f"\tGood days predicted: {predictions.sum()}")
-    print(f"\tConfidence range: {probabilities.min():.2f} – {probabilities.max():.2f}")
+    print(f"\tGood days predicted: {good_count}")
+    print(f"\tConfidence range: {min(confidences):.2f} – {max(confidences):.2f}")
 
     return enrichment_records
 
@@ -228,7 +216,7 @@ def llm_transform(unprocessed_records: list[dict], enrichment_records: list[dict
 # --- Step 4: Load ---
 # -----------------------------------------------------------------------
 
-@task
+@task(cache_policy=NO_CACHE)
 def safe_upsert(supabase: Client, records: List[Dict[str, Any]], table_name: str):
     """Upserts a list of records into the specified table using 'date' as the conflict key,
     and prints the number of rows affected.
