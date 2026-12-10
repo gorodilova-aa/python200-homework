@@ -1,4 +1,4 @@
-# video link https://youtu.be/4EGCq9I8vpM
+# video link https://youtu.be/UbEngpHdOHA
 
 # =======================================================================
 # Project — The Double-Transform Pipeline
@@ -11,7 +11,6 @@
 
 import os
 from typing import Any, Dict, List
-from urllib import response
 from pathlib import Path
 from prefect import flow, task
 from supabase import Client, create_client
@@ -317,7 +316,6 @@ def weather_etl_flow():
                 
 
 if __name__ == "__main__":
-
     # run the flow
     weather_etl_flow()
 
